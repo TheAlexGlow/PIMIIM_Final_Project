@@ -1,0 +1,91 @@
+{
+  "sleep_edf_rk": {
+    "version": "Sleep-EDF 1.0.0 / R&K 1968",
+    "citation": "physionet-stages",
+    "provenance": {
+      "kind": "source_table",
+      "source_id": "physionet",
+      "url": "https://physionet.org/content/sleep-edfx/1.0.0/",
+      "reference": "Kemp et al. Sleep-EDF Database Expanded 1.0.0. Data description."
+    },
+    "codes": {
+      "1": {
+        "row_id": "rk-1",
+        "name": "Стадия 1",
+        "category": "sleep"
+      },
+      "2": {
+        "row_id": "rk-2",
+        "name": "Стадия 2",
+        "category": "sleep"
+      },
+      "3": {
+        "row_id": "rk-3",
+        "name": "Стадия 3",
+        "category": "sleep"
+      },
+      "4": {
+        "row_id": "rk-4",
+        "name": "Стадия 4",
+        "category": "sleep"
+      },
+      "W": {
+        "row_id": "rk-W",
+        "name": "Бодрствование",
+        "category": "wake"
+      },
+      "R": {
+        "row_id": "rk-R",
+        "name": "REM-сон",
+        "category": "sleep"
+      },
+      "M": {
+        "row_id": "rk-M",
+        "name": "Движение",
+        "category": "movement"
+      },
+      "?": {
+        "row_id": "rk-unscored",
+        "name": "Эпоха без оценки",
+        "category": "unscored"
+      }
+    }
+  },
+  "aasm_v3": {
+    "version": "AASM v3 (2023)",
+    "citation": "aasm-v3-stages",
+    "provenance": {
+      "kind": "source_table",
+      "source_id": "aasm",
+      "url": "https://isr.aasm.org/helpv4/generalinstructions.html",
+      "reference": "AASM ISR. General Instructions, Scoring for Sleep Stage (S)."
+    },
+    "codes": {
+      "W": {
+        "row_id": "aasm-W",
+        "name": "Бодрствование",
+        "category": "wake"
+      },
+      "N1": {
+        "row_id": "aasm-N1",
+        "name": "Стадия N1",
+        "category": "sleep"
+      },
+      "N2": {
+        "row_id": "aasm-N2",
+        "name": "Стадия N2",
+        "category": "sleep"
+      },
+      "N3": {
+        "row_id": "aasm-N3",
+        "name": "Стадия N3",
+        "category": "sleep"
+      },
+      "R": {
+        "row_id": "aasm-R",
+        "name": "REM-сон",
+        "category": "sleep"
+      }
+    }
+  }
+}

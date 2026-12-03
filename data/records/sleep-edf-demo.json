@@ -1,0 +1,135 @@
+{
+  "record_id": "sleep-edf-demo",
+  "scheme": "sleep_edf_rk",
+  "title": "Синтетическая запись · 10 минут",
+  "unit": "s",
+  "provenance": {
+    "kind": "synthetic",
+    "source_id": "pimiim",
+    "url": null,
+    "reference": "Вымышленная учебная разметка PIMIIM с кодами Sleep-EDF/R&K.",
+    "method": "Двадцать вымышленных эпох по 30 секунд."
+  },
+  "epochs": [
+    {
+      "epoch_id": "demo-001",
+      "start_s": 0,
+      "duration_s": 30,
+      "code": "W"
+    },
+    {
+      "epoch_id": "demo-002",
+      "start_s": 30,
+      "duration_s": 30,
+      "code": "W"
+    },
+    {
+      "epoch_id": "demo-003",
+      "start_s": 60,
+      "duration_s": 30,
+      "code": "W"
+    },
+    {
+      "epoch_id": "demo-004",
+      "start_s": 90,
+      "duration_s": 30,
+      "code": "W"
+    },
+    {
+      "epoch_id": "demo-005",
+      "start_s": 120,
+      "duration_s": 30,
+      "code": "1"
+    },
+    {
+      "epoch_id": "demo-006",
+      "start_s": 150,
+      "duration_s": 30,
+      "code": "1"
+    },
+    {
+      "epoch_id": "demo-007",
+      "start_s": 180,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-008",
+      "start_s": 210,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-009",
+      "start_s": 240,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-010",
+      "start_s": 270,
+      "duration_s": 30,
+      "code": "3"
+    },
+    {
+      "epoch_id": "demo-011",
+      "start_s": 300,
+      "duration_s": 30,
+      "code": "4"
+    },
+    {
+      "epoch_id": "demo-012",
+      "start_s": 330,
+      "duration_s": 30,
+      "code": "4"
+    },
+    {
+      "epoch_id": "demo-013",
+      "start_s": 360,
+      "duration_s": 30,
+      "code": "3"
+    },
+    {
+      "epoch_id": "demo-014",
+      "start_s": 390,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-015",
+      "start_s": 420,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-016",
+      "start_s": 450,
+      "duration_s": 30,
+      "code": "2"
+    },
+    {
+      "epoch_id": "demo-017",
+      "start_s": 480,
+      "duration_s": 30,
+      "code": "R"
+    },
+    {
+      "epoch_id": "demo-018",
+      "start_s": 510,
+      "duration_s": 30,
+      "code": "R"
+    },
+    {
+      "epoch_id": "demo-019",
+      "start_s": 540,
+      "duration_s": 30,
+      "code": "R"
+    },
+    {
+      "epoch_id": "demo-020",
+      "start_s": 570,
+      "duration_s": 30,
+      "code": "R"
+    }
+  ]
+}

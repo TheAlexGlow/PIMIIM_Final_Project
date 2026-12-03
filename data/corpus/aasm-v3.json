@@ -1,0 +1,16 @@
+[
+  {
+    "chunk_id": "aasm-v3-rhythm",
+    "topic": "rhythm",
+    "section": "IV.E · Sleep Staging Rules for Adults",
+    "rule_id": "aasm-adult-rhythm-term",
+    "text": "In its third edition, the AASM adult sleep-staging chapter uses posterior dominant rhythm as the preferred term and retains alpha rhythm as an alternate name. The February 2023 summary places this terminology change in section IV.E."
+  },
+  {
+    "chunk_id": "aasm-v3-stages",
+    "topic": "aasm_stages",
+    "section": "Scoring for Sleep Stage (S) · General Instructions",
+    "url": "https://isr.aasm.org/helpv4/generalinstructions.html",
+    "text": "The AASM scoring interface uses W, N1, N2, N3 and R as its stage labels. The interface also documents the number 4 as a keyboard shortcut for REM. That key is separate from the stage label R."
+  }
+]

@@ -1,0 +1,14 @@
+[
+  {
+    "chunk_id": "physionet-files",
+    "topic": "files",
+    "section": "Data and Annotation Files",
+    "text": "In Sleep-EDF, the PSG file is a polysomnography recording containing measured physiological signals, such as EEG, EOG and chin EMG. Its corresponding hypnogram is a separate annotation file that labels the sequence of sleep stages over time. The recording uses EDF and the hypnogram uses EDF+."
+  },
+  {
+    "chunk_id": "physionet-stages",
+    "topic": "rk_stages",
+    "section": "Data and Annotation Files",
+    "text": "Sleep-EDF was manually scored with the 1968 Rechtschaffen and Kales convention. Its hypnograms distinguish wake (W), REM (R), and numbered sleep stages 1, 2, 3 and 4. M labels movement time and ? marks unscored time. Stage 4 is part of the original dataset's scheme."
+  }
+]

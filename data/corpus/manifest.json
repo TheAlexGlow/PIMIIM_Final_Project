@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "active_rules": {
+    "aasm-adult-rhythm-term": "aasm-v3-rhythm"
+  },
+  "documents": [
+    {
+      "file": "physionet-v1.json",
+      "sha256": "423a594cc62fde30879111a93386a3ea69066e5f1713adf39cd9c60c07c6d96c",
+      "source_id": "physionet",
+      "url": "https://physionet.org/content/sleep-edfx/1.0.0/",
+      "version": "Sleep-EDF Expanded 1.0.0 · R&K 1968",
+      "retrieved_on": "2026-12-03",
+      "license": "Source database ODC-By 1.0. Local English paraphrase with attribution.",
+      "license_url": "https://opendatacommons.org/licenses/by/1-0/",
+      "status": "dataset"
+    },
+    {
+      "file": "aasm-v3.json",
+      "sha256": "c0d2abc81496b321b39f7a96d4f4c12aaaac87382b30648eac109f98f3400538",
+      "source_id": "aasm",
+      "url": "https://aasm.org/wp-content/uploads/2023/05/Summary-of-Updates-Scoring-Manual-v3.pdf#page=2",
+      "version": "AASM v3 · 2023-02",
+      "retrieved_on": "2026-12-03",
+      "license": "Source materials © American Academy of Sleep Medicine. Local English educational paraphrase; no manual or source file is redistributed.",
+      "status": "current"
+    },
+    {
+      "file": "aasm-archive.json",
+      "sha256": "3425331aea42d4325310df4be442186bd22bf176ef20c6f675b016bba0db95b7",
+      "source_id": "aasm",
+      "url": "https://aasm.org/wp-content/uploads/2023/05/Summary-of-Updates-Scoring-Manual-v3.pdf#page=2",
+      "version": "Before v3 · reconstruction",
+      "retrieved_on": "2026-12-03",
+      "license": "Source summary © 2023 American Academy of Sleep Medicine. Local reconstruction based on the public summary.",
+      "status": "archive"
+    }
+  ]
+}

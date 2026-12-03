@@ -1,0 +1,8 @@
+streamlit==1.51.0
+mcp==1.22.0
+jsonschema==4.26.0
+PyYAML==6.0.4
+numpy==1.26.4
+onnxruntime==1.23.2
+tokenizers==0.22.1
+sqlite-vec==0.1.6
