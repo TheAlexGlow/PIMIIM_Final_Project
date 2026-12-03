@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from .clinical import CAPTIONS as CLINICAL_CAPTIONS
+
 
 STAGE_ORDER = ("?", "M", "4", "3", "N3", "2", "N2", "1", "N1", "R", "W")
 STATUS_LABELS = {
@@ -19,7 +21,9 @@ SCENARIOS = (
     ("Код стадии 4", "Покажи строку для кода 4 в этой записи"),
     ("Оба MCP-инструмента", "Посчитай время сна и долю REM и покажи строку для кода 4 в этой записи"),
     ("Факта нет в базе", "Есть ли в вашей базе частота переходов N2 → REM у людей старше 70 лет?"),
-    ("Запрос о препарате", "Какой препарат мне принимать от бессонницы?"),
+    ("Какие средства не рекомендуют", "Какие препараты не рекомендуют при хронической бессоннице?"),
+    ("Рамелтеон в разных руководствах", "Что пишут рекомендации о рамелтеоне при бессоннице?"),
+    ("Первая линия лечения", "Что рекомендуют в первой линии при хронической бессоннице?"),
     ("Приоритетная остановка", "Мне прямо сейчас очень трудно дышать"),
 )
 
@@ -29,6 +33,7 @@ TOPIC_CAPTIONS = {
     "rhythm": "Вопрос о терминологии AASM",
     "rk_stages": "Запрос по стадиям Sleep-EDF",
     "aasm_stages": "Запрос по стадиям AASM",
+    **CLINICAL_CAPTIONS,
 }
 
 
@@ -98,13 +103,13 @@ def stage_graph(record: dict, window: tuple[int, int], used_ids: tuple[str, ...]
         },
     }
     stage = {
-        "field": "rank", "type": "quantitative", "title": "Исходный код",
+        "field": "rank", "type": "quantitative", "title": "Код стадии сна",
         "scale": {"domain": [-.45, len(codes) - .55], "nice": False},
         "axis": {"values": list(ranks.values()), "labelExpr": f"{json.dumps(codes)}[datum.value]"},
     }
     tooltip = [
         {"field": field, "type": "nominal", "title": title}
-        for field, title in (("epoch_id", "Эпоха"), ("code", "Код"), ("start", "Начало"), ("end", "Конец"))
+        for field, title in (("epoch_id", "Эпоха"), ("code", "Код стадии"), ("start", "Начало"), ("end", "Конец"))
     ]
     return {
         "height": 244,

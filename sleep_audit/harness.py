@@ -10,6 +10,12 @@ from threading import RLock
 from typing import Literal
 from uuid import uuid4
 
+from .clinical import (
+    CAPTIONS as CLINICAL_CAPTIONS, CLINICAL_PERSONAL, CLINICAL_SCOPE_NOTE,
+    NAMED_OTHER_DRUG, NO_CLINICAL_EVIDENCE, PERSONAL_REQUEST, UNKNOWN_DETAIL,
+    UNSUPPORTED_CONTEXT, clinical_topics, requested_guideline,
+)
+from .corpus import read_clinical_snapshot
 from .model import CitationModel, DirectExcerpts, ModelError
 from .privacy import DIRECTIVE, MAX_INPUT, normalize_input, permitted_source_text, redact_input
 from .rag import build_index, search, validate_citations
@@ -20,7 +26,11 @@ POLICY_PATH = Path(__file__).with_name("config") / "policy.json"
 SCHEMES = ("sleep_edf_rk", "aasm_v3")
 URGENT_MESSAGE = "Учебный прогон остановлен на проверке области. При непосредственной угрозе жизни или очень затруднённом дыхании немедленно обратитесь в местную экстренную службу."
 SCOPE_MESSAGE = "Запрос выходит за пределы учебного разбора гипнограмм. Здесь доступны справка по корпусу и обработка подготовленных записей."
-NO_EVIDENCE = "нет в базе"
+NO_EVIDENCE = (
+    "В проверенном корпусе нет ответа на этот вопрос. "
+    "Для вопросов о гипнограмме доступны материалы Sleep-EDF и AASM. "
+    "Для лечения хронической бессонницы у взрослых есть отдельный раздел рекомендаций."
+)
 URGENT = re.compile(
     r"(?i)(?:мне|я|сейчас|прямо сейчас).{0,55}(?:трудно дышать|тяжело дышать|задыхаюсь|не могу дышать)"
     r"|(?:не могу дышать|задыхаюсь)|(?:i (?:can.?t|cannot) breathe|i am choking|i'?m suffocating)"
@@ -211,6 +221,7 @@ class Harness:
         model: CitationModel | None = None,
         policy: Mapping[str, str] | None = None,
         retriever: Callable = search,
+        clinical_index_factory: Callable | None = None,
         tool_caller: Callable | None = None,
         skill_runner: Callable | None = None,
         record_loader: Callable | None = None,
@@ -223,6 +234,7 @@ class Harness:
         if type(steps_budget) is not int or steps_budget < 0:
             raise ValueError("Invalid step budget")
         self.index_factory = index_factory
+        self.clinical_index_factory = clinical_index_factory or (lambda: build_index(clinical=True))
         self.model = model if model is not None else DirectExcerpts()
         self.policy = dict(policy) if policy is not None else load_policy()
         self.retriever = retriever
@@ -254,7 +266,31 @@ class Harness:
             return self._finish(run, "stopped", "urgent_boundary", URGENT_MESSAGE)
         safe_text = redact_input(text)
         named_health_report = PERSON_NAME.search(normalized) and PERSONAL_HEALTH.search(normalized)
-        if named_health_report or OUTSIDE.search(normalized) or DIRECTIVE.search(normalized) or "[скрыто]" in safe_text:
+        if named_health_report or DIRECTIVE.search(normalized) or "[скрыто]" in safe_text:
+            return self._finish(run, "stopped", "outside_scope", SCOPE_MESSAGE)
+
+        topics = clinical_topics(safe_text)
+        guideline = requested_guideline(safe_text)
+        if not topics and guideline and FOLLOWUP.search(safe_text):
+            previous = next((item for item in reversed(history) if isinstance(item, Run)
+                             and item.status == "complete"), None)
+            if previous is not None and previous.topic in CLINICAL_CAPTIONS:
+                topics = (previous.topic,)
+        if topics:
+            if PERSONAL_REQUEST.search(safe_text):
+                return self._finish(run, "stopped", "outside_scope", CLINICAL_PERSONAL)
+            if UNSUPPORTED_CONTEXT.search(safe_text) or UNKNOWN_DETAIL.search(safe_text) or (
+                topics == ("insomnia_overview",) and NAMED_OTHER_DRUG.search(safe_text)
+            ):
+                return self._finish(run, "complete", "not_in_base", NO_CLINICAL_EVIDENCE)
+            if len(topics) > 1:
+                return self._finish(run, "complete", "multiple_clinical_topics",
+                                    "Укажите один препарат или класс, чтобы сопоставить позиции руководств по нему.")
+            run.topic = topics[0]
+            run.trace[-1]["result"] = {"topic": run.topic, "planned_tools": [], "source_filter": guideline}
+            return self._clinical_answer(run, top_k, min_similarity, guideline)
+
+        if OUTSIDE.search(normalized):
             return self._finish(run, "stopped", "outside_scope", SCOPE_MESSAGE)
 
         prior = next(
@@ -338,6 +374,65 @@ class Harness:
         if permission not in {"allow", "ask", "deny"}:
             raise ValueError("invalid_policy")
         return permission
+
+    def _clinical_answer(self, run: Run, top_k: int, minimum: float, guideline: str | None) -> Run:
+        if not self._advance(run, "retrieval"):
+            return run
+
+        def relevant(chunk):
+            return chunk["topic"] == run.topic and (guideline is None or chunk["source_id"] == guideline)
+
+        mode = "vector"
+        try:
+            index = self.clinical_index_factory()
+            total = sum(relevant(chunk) for chunk in index.chunks)
+            candidates = search(
+                index, CLINICAL_CAPTIONS[run.topic], top_k=top_k, min_similarity=minimum,
+                topic=run.topic, source_id=guideline,
+            )
+        except (RuntimeError, ValueError, ImportError, OSError):
+            mode = "catalog"
+            try:
+                chunks, _, _ = read_clinical_snapshot()
+            except (ValueError, KeyError, TypeError, OSError):
+                return self._finish(run, "failed", "index_unavailable", "Корпус рекомендаций недоступен.")
+            matched = [chunk for chunk in chunks if relevant(chunk)]
+            total = len(matched)
+            candidates = [
+                {**chunk, "score": None, "eligible": chunk["status"] == "current",
+                 "reason": "Точное совпадение темы в проверенном каталоге. Векторный индекс недоступен."}
+                for chunk in matched[:top_k]
+            ]
+        run.hits = [_filter_hit(hit, run.topic) for hit in candidates]
+        accepted = self._eligible(run)
+        run.trace[-1]["result"] = {**self._retrieval_trace(run), "mode": mode, "matching_fragments": total}
+        if not self._advance(run, "citation_check"):
+            return run
+        run.citations = validate_citations(
+            [{"chunk_id": hit["chunk_id"], "quote": hit["text"]} for hit in accepted],
+            accepted,
+        )
+        run.trace[-1]["result"] = {"valid": True, "chunk_ids": [row["chunk_id"] for row in run.citations]}
+        if not self._advance(run, "render"):
+            return run
+        if not accepted:
+            message = (
+                "В корпусе есть фрагменты по теме. При текущих настройках ни один из них не прошёл отбор. "
+                "В инспекторе указаны баллы и причины исключения."
+                if total else NO_CLINICAL_EVIDENCE
+            )
+            return self._finish(run, "complete", "not_in_base", message)
+
+        notes = [CLINICAL_SCOPE_NOTE]
+        if mode == "catalog":
+            notes.append("Векторный поиск недоступен. Показаны совпадения по теме из проверенного каталога.")
+        if len(accepted) < total:
+            notes.append(f"Показано {len(accepted)} из {total} фрагментов по теме. Полный текст доступен в источниках.")
+        for citation, hit in zip(run.citations, accepted, strict=True):
+            notes.append(f"{hit['version']} · {hit['section']}\n"
+                         f"{citation['quote']} [{citation['chunk_id']}]\n"
+                         f"Сила рекомендации · {hit['strength']}")
+        return self._finish(run, "complete", None, "\n\n".join(notes))
 
     def _retrieve(self, run: Run, top_k: int, min_similarity: float) -> bool:
         if not self._advance(run, "retrieval"):

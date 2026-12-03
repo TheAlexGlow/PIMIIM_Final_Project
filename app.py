@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
+from sleep_audit.corpus import read_clinical_snapshot, read_snapshot
 from sleep_audit.harness import Harness
 from sleep_audit.model import ModelError, model_from_settings
 from sleep_audit.privacy import MAX_INPUT
@@ -17,7 +18,21 @@ from sleep_audit.ui import (
 
 
 MODEL_SETTINGS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL")
-CITED_HOSTS = {"physionet.org", "aasm.org", "isr.aasm.org"}
+CITED_HOSTS = {
+    "physionet.org", "aasm.org", "isr.aasm.org", "www.healthquality.va.gov",
+    "onlinelibrary.wiley.com",
+}
+STEP_LABELS = {
+    "intake": "Определение темы",
+    "retrieval": "Поиск доказательств",
+    "retrieval_retry": "Повтор поиска",
+    "skill": "Подготовка аргументов",
+    "validate": "Проверка разрешения",
+    "confirmation": "Подтверждение пользователем",
+    "mcp": "Вызов инструмента",
+    "citation_check": "Проверка ссылок на фрагменты",
+    "render": "Сборка ответа",
+}
 MODEL_LABELS = {
     "demo": "Демо · прямые выдержки из корпуса",
     "provider": "Модель · проверяемые цитаты",
@@ -37,6 +52,11 @@ def approved_index():
     return build_index()
 
 
+@st.cache_resource(show_spinner=False)
+def approved_clinical_index():
+    return build_index(clinical=True)
+
+
 def session_harness():
     if "audit_harness" not in st.session_state:
         try:
@@ -44,7 +64,9 @@ def session_harness():
         except StreamlitSecretNotFoundError:
             values = {}
         model = model_from_settings(values)
-        st.session_state["audit_harness"] = Harness(approved_index, model=model)
+        st.session_state["audit_harness"] = Harness(
+            approved_index, model=model, clinical_index_factory=approved_clinical_index,
+        )
         st.session_state["audit_model_mode"] = model.mode
     return st.session_state["audit_harness"]
 
@@ -69,16 +91,17 @@ def controls(waiting: bool) -> Selection:
             window = st.select_slider(
                 "Окно аудита", options=edges, value=(edges[0], edges[-1]),
                 key=f"audit_window_{record_id}", format_func=clock, disabled=waiting,
-                help="Границы окна совпадают с началом или концом эпохи. Правая граница исключена.",
+                help="Отрезок записи для расчёта. Начальная граница включена, конечная исключена.",
             )
         with search_controls:
             top_k = st.slider(
                 "Фрагменты поиска (top_k)", min_value=1, max_value=5, value=4,
                 key="audit_top_k", disabled=waiting,
+                help="Сколько наиболее близких фрагментов показать перед отбором по сходству и версии источника.",
             )
             minimum = st.slider(
                 "Минимальное сходство", min_value=0.0, max_value=1.0, value=.65, step=.01,
-                key="audit_minimum", disabled=waiting, help="Метрика · косинусное сходство.",
+                key="audit_minimum", disabled=waiting, help="Минимальный балл косинусного сходства для допуска фрагмента. Балл не равен вероятности правильности.",
             )
     return Selection(record, window, top_k, minimum)
 
@@ -108,7 +131,13 @@ def show_record(selection: Selection, run) -> None:
         heading.subheader("Гипнограмма")
         selected.caption(f"Окно [{clock(window[0])}, {clock(window[1])}) · {record['scheme']}")
         plot_record(record, window, shown_ids, "active-hypnogram")
-        st.caption("Наведите курсор на эпоху, чтобы увидеть исходный код, ID и границы.")
+        st.caption("Время идёт слева направо. Ступень показывает стадию, которую разметчик назначил этому интервалу.")
+        st.caption("При наведении видны код стадии из файла разметки, ID эпохи и её границы.")
+        with st.expander("Что означают коды?"):
+            if record["scheme"] == "sleep_edf_rk":
+                st.write("W — бодрствование, R — REM-сон, 1–4 — стадии NREM по схеме Rechtschaffen и Kales. M означает движение, ? — отсутствие оценки.")
+            else:
+                st.write("W — бодрствование, R — REM-сон, N1–N3 — стадии NREM по схеме AASM.")
         if shown_ids:
             st.caption("Зелёные точки · эпохи выбранного расчёта MCP.")
         with st.expander("Происхождение записи"):
@@ -157,14 +186,18 @@ def show_sources(run) -> None:
         st.caption("Для этого сообщения кандидатов нет.")
     for hit in run.hits:
         state = "Допущен" if hit["eligible"] else "Исключён"
-        label = f"{state} · {hit['chunk_id']} · {hit['score']:.3f}"
+        score = hit["score"]
+        match = f"сходство {score:.3f}" if score is not None else "совпадение темы"
+        label = f"{state} · {hit['chunk_id']} · {match}"
         with st.expander(label, expanded=hit["eligible"]):
             st.caption(f"{hit['source_id']} · {hit['version']} · {hit['section']} · {hit['status']}")
             st.text(hit["reason"])
+            if hit.get("scope"):
+                st.caption(f"{hit['scope']} · {hit['strength']}")
             st.text(hit["text"])
-            source_link("Открыть источник", hit["url"])
+            source_link(f"Открыть источник · {hit['chunk_id']}", hit["url"])
     if run.citations:
-        st.markdown("**Проверенные цитаты в ответе**")
+        st.markdown("**Выдержки из локального корпуса**")
         for item in run.citations:
             st.text(f"[{item['chunk_id']}] {item['quote']}")
 
@@ -222,10 +255,13 @@ def show_tools(run, selection: Selection) -> None:
 
 
 def show_trace(run) -> None:
+    st.caption("Журнал шагов для выбранного сообщения. Здесь видны источники, вызовы, результаты и причины остановки.")
     st.caption(f"Сообщение {run.message_id} · Прогон {run.run_id}")
     for turn in run.trace:
         turn_step = turn.get("step", "")
-        with st.expander(f"{turn_step} · {turn.get('tool') or 'Harness'}"):
+        label = STEP_LABELS.get(turn_step, turn_step)
+        tool = f" · {turn['tool']}" if turn.get("tool") else ""
+        with st.expander(f"{turn['iteration']}. {label}{tool}"):
             st.json(turn)
     st.download_button(
         "Скачать очищенную трассу JSONL", data=run.trace_jsonl(),
@@ -252,13 +288,36 @@ def inspector(entries: list[Message], selection: Selection):
         st.text(f"Причина · {run.stop_reason}")
     evidence, tools, trace = st.tabs(("Источники", "MCP", "Трасса"))
     with evidence:
-        st.caption(f"Косинусное сходство · top_k {entry.top_k} · порог {entry.minimum:.2f}")
+        if any(hit["score"] is None for hit in run.hits):
+            st.caption(f"Подбор по теме · top_k {entry.top_k} · балл сходства недоступен")
+        else:
+            st.caption(f"Косинусное сходство · top_k {entry.top_k} · порог {entry.minimum:.2f}")
         show_sources(run)
     with tools:
         show_tools(run, selection)
     with trace:
         show_trace(run)
     return run
+
+
+def show_collection() -> None:
+    with st.expander("Какие источники есть в базе?"):
+        for title, reader in (
+            ("Гипнограммы и схемы разметки", read_snapshot),
+            ("Лечение хронической бессонницы у взрослых", read_clinical_snapshot),
+        ):
+            st.markdown(f"**{title}**")
+            try:
+                chunks, _, _ = reader()
+            except (ValueError, KeyError, TypeError, OSError):
+                st.caption("Список источников временно недоступен.")
+                continue
+            seen = set()
+            for chunk in chunks:
+                edition = (chunk["source_id"], chunk["version"])
+                if edition not in seen:
+                    source_link(chunk["version"], chunk["url"])
+                    seen.add(edition)
 
 
 def show_scenarios(waiting: bool) -> None:
@@ -288,7 +347,8 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     st.title("Аудит гипнограммы")
-    st.caption("Учебный отчёт по стадиям сна. Используйте подготовленные записи и избегайте личных данных.")
+    st.caption("Учебный аудит стадий сна и справочник клинических рекомендаций по хронической бессоннице у взрослых.")
+    show_collection()
     try:
         harness = session_harness()
     except ModelError:
@@ -308,7 +368,7 @@ def main() -> None:
             approval(harness, entries[-1].run)
         show_scenarios(waiting)
         st.chat_input(
-            "Вопрос о гипнограмме или источниках", key="audit_chat_input",
+            "Вопрос о записи, стадиях сна или рекомендациях при бессоннице", key="audit_chat_input",
             max_chars=MAX_INPUT, disabled=waiting, accept_file=False, on_submit=queue_question,
         )
         question = st.session_state.pop("audit_queued_message", None)

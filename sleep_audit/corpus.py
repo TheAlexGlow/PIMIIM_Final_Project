@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS_DIR = ROOT / "data" / "corpus"
+CLINICAL_CORPUS_DIR = CORPUS_DIR / "insomnia"
 PHYSIONET_URL = "https://physionet.org/content/sleep-edfx/1.0.0/"
 AASM_SUMMARY_URL = (
     "https://aasm.org/wp-content/uploads/2023/05/Summary-of-Updates-Scoring-Manual-v3.pdf"
@@ -23,12 +24,26 @@ def _canonical_bytes(path: Path) -> bytes:
 
 
 def read_snapshot(root: Path = CORPUS_DIR) -> tuple[list[dict], dict[str, str], str]:
+    return _read_snapshot(root, allowed_sources={"physionet", "aasm"})
+
+
+def read_clinical_snapshot(root: Path = CLINICAL_CORPUS_DIR) -> tuple[list[dict], dict[str, str], str]:
+    chunks, active_rules, fingerprint = _read_snapshot(root)
+    if not chunks or any(not chunk["topic"].startswith("insomnia_") or not chunk.get("scope")
+           or not chunk.get("strength") for chunk in chunks):
+        raise ValueError("Клинический фрагмент должен содержать тему, применимость и силу рекомендации.")
+    return chunks, active_rules, fingerprint
+
+
+def _read_snapshot(root: Path, *, allowed_sources: set[str] | None = None) -> tuple[list[dict], dict[str, str], str]:
     manifest_bytes = _canonical_bytes(root / "manifest.json")
     manifest = json.loads(manifest_bytes)
     documents = manifest["documents"]
-    if manifest["schema_version"] != 1 or not 2 <= len(documents) <= 3:
-        raise ValueError("Ожидается от двух до трёх документов корпуса схемы 1.")
-    if {document["source_id"] for document in documents} != {"physionet", "aasm"}:
+    if manifest["schema_version"] != 1 or not documents:
+        raise ValueError("Ожидается непустой корпус схемы 1.")
+    if allowed_sources is not None and (
+        not 2 <= len(documents) <= 3 or {document["source_id"] for document in documents} != allowed_sources
+    ):
         raise ValueError("Ожидаются ровно два канала корпуса: PhysioNet и AASM.")
 
     active_rules = manifest["active_rules"]
@@ -105,6 +120,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("physionet", "aasm"))
     parser.add_argument("--directory", type=Path)
+    parser.add_argument("--clinical", action="store_true", help="Проверить корпус рекомендаций.")
     args = parser.parse_args()
     if args.stage:
         if not args.directory:
@@ -116,7 +132,8 @@ def main() -> None:
         adapter = {"physionet": stage_physionet, "aasm": stage_aasm}[args.stage]
         print(json.dumps(adapter(directory), indent=2))
     else:
-        chunks, _, fingerprint = read_snapshot()
+        read = read_clinical_snapshot if args.clinical else read_snapshot
+        chunks, _, fingerprint = read()
         print(f"Проверен локальный корпус: {len(chunks)} фрагментов, SHA-256 {fingerprint}")
 
 

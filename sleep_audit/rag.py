@@ -15,7 +15,7 @@ import threading
 import unicodedata
 from urllib.request import Request, urlopen
 
-from .corpus import ROOT, read_snapshot
+from .corpus import ROOT, read_clinical_snapshot, read_snapshot
 
 MODEL_ID = "Xenova/multilingual-e5-small"
 MODEL_REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
@@ -198,10 +198,11 @@ def _write_index(index: VectorIndex) -> None:
         staging.unlink(missing_ok=True)
 
 
-def build_index(*, force: bool = False, cache_dir: Path = CACHE_DIR) -> VectorIndex:
+def build_index(*, force: bool = False, cache_dir: Path = CACHE_DIR, clinical: bool = False) -> VectorIndex:
     """Open the approved corpus index, building it atomically on first use."""
     try:
-        chunks, active_rules, fingerprint = read_snapshot()
+        read = read_clinical_snapshot if clinical else read_snapshot
+        chunks, active_rules, fingerprint = read()
         cache_dir.mkdir(parents=True, exist_ok=True)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise IndexError("Проверьте утверждённые файлы и контрольные суммы корпуса.") from exc
@@ -216,7 +217,7 @@ def build_index(*, force: bool = False, cache_dir: Path = CACHE_DIR) -> VectorIn
         "metric": METRIC,
         "embedding_recipe": "int8-mean-l2-query-passage",
     }
-    path = cache_dir / INDEX_FILE
+    path = cache_dir / (f"insomnia-{fingerprint[:16]}.sqlite3" if clinical else INDEX_FILE)
     with BUILD_LOCK:
         if path.exists() and not force:
             _assert_compatible(path, metadata, len(chunks))
@@ -233,7 +234,8 @@ def build_index(*, force: bool = False, cache_dir: Path = CACHE_DIR) -> VectorIn
 
 
 def search(index: VectorIndex, query: str, top_k: int = 4,
-           min_similarity: float = .65) -> list[dict]:
+           min_similarity: float = .65, *, topic: str | None = None,
+           source_id: str | None = None) -> list[dict]:
     """Return vector candidates, including diagnostic siblings in versioned rule families."""
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Поисковый запрос пуст.")
@@ -242,7 +244,11 @@ def search(index: VectorIndex, query: str, top_k: int = 4,
     if not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1:
         raise ValueError("Порог косинусного сходства должен быть в диапазоне от −1 до 1.")
 
-    ranked = index.ranked(query.strip())
+    ranked = [
+        (row, score) for row, score in index.ranked(query.strip())
+        if (topic is None or index.chunks[row]["topic"] == topic)
+        and (source_id is None or index.chunks[row]["source_id"] == source_id)
+    ]
     top_ids = {row for row, _ in ranked[:top_k]}
     selected_rules = {index.chunks[row]["rule_id"] for row in top_ids} - {None}
     hits = []
@@ -300,9 +306,10 @@ def validate_citations(citations: list[dict], hits: list[dict]) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rebuild", action="store_true")
+    parser.add_argument("--clinical", action="store_true", help="Использовать корпус рекомендаций.")
     args = parser.parse_args()
     try:
-        index = build_index(force=args.rebuild)
+        index = build_index(force=args.rebuild, clinical=args.clinical)
     except IndexError as exc:
         parser.exit(1, f"{exc}\n")
     print(f"Готов индекс SQLite + sqlite-vec, {len(index.chunks)} фрагментов, метрика {METRIC}.")

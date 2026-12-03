@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "active_rules": {},
+  "documents": [
+    {
+      "file": "va-dod-2025.json",
+      "source_id": "va_dod_insomnia",
+      "version": "VA/DoD · 2025",
+      "url": "https://www.healthquality.va.gov/guidelines/CD/insomnia/I-OSA-CPG_2025-Provider-Summary_final_20250422.pdf#page=6",
+      "retrieved_on": "2026-12-03",
+      "license": "Локальный русскоязычный пересказ клинических рекомендаций с атрибуцией.",
+      "status": "current",
+      "sha256": "f2a29d0e80c6fc0952909e61058362e6fb8d882cd27eeed29b170cb8cbf58cff"
+    },
+    {
+      "file": "european-2023.json",
+      "source_id": "european_insomnia",
+      "version": "European Insomnia Guideline · 2023",
+      "url": "https://onlinelibrary.wiley.com/doi/10.1111/jsr.14035",
+      "retrieved_on": "2026-12-03",
+      "license": "Локальный русскоязычный пересказ клинических рекомендаций с атрибуцией.",
+      "status": "current",
+      "sha256": "ffe14e98b88acc42865118f181cd2891c969c3c727eb66daabb6f72dc89016e0"
+    },
+    {
+      "file": "aasm-2017.json",
+      "source_id": "aasm_insomnia",
+      "version": "AASM · 2017",
+      "url": "https://aasm.org/resources/pdf/pharmacologictreatmentofinsomnia.pdf#page=1",
+      "retrieved_on": "2026-12-03",
+      "license": "Локальный русскоязычный пересказ клинических рекомендаций с атрибуцией.",
+      "status": "current",
+      "sha256": "397a9045bbb3f02bfb0066e5230e0494fa5f48446e99704fcffe0d16a17eee8e"
+    }
+  ]
+}
