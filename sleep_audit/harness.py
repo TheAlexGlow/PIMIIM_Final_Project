@@ -15,22 +15,34 @@ from .clinical import (
     NAMED_OTHER_DRUG, NO_CLINICAL_EVIDENCE, PERSONAL_REQUEST, UNKNOWN_DETAIL,
     UNSUPPORTED_CONTEXT, clinical_topics, requested_guideline,
 )
-from .corpus import read_clinical_snapshot
+from .corpus import read_clinical_snapshot, read_snapshot
+from .guideline_tools import guideline_rows, pubmed_search_url
 from .model import CitationModel, DirectExcerpts, ModelError
 from .privacy import DIRECTIVE, MAX_INPUT, normalize_input, permitted_source_text, redact_input
-from .rag import build_index, search, validate_citations
-from .tool_contract import LOOKUP, SUMMARY, TOOL_SCHEMAS, validate_arguments, validate_result
+from .rag import build_index, check_citations, search
+from .skill_loader import (
+    SkillError, catalog as skill_catalog, read_skill as read_local_skill,
+    run_script as run_local_script, scan as scan_skills,
+)
+from .tool_contract import (
+    COMPARE, CONTINUITY, LOOKUP, PUBMED, SUMMARY, TOOL_SCHEMAS, TRANSITIONS, WINDOW_TOOLS,
+    validate_arguments, validate_result,
+)
 
 
 POLICY_PATH = Path(__file__).with_name("config") / "policy.json"
 SCHEMES = ("sleep_edf_rk", "aasm_v3")
 URGENT_MESSAGE = "Учебный прогон остановлен на проверке области. При непосредственной угрозе жизни или очень затруднённом дыхании немедленно обратитесь в местную экстренную службу."
-SCOPE_MESSAGE = "Запрос выходит за пределы учебного разбора гипнограмм. Здесь доступны справка по корпусу и обработка подготовленных записей."
-NO_EVIDENCE = (
-    "В проверенном корпусе нет ответа на этот вопрос. "
-    "Для вопросов о гипнограмме доступны материалы Sleep-EDF и AASM. "
-    "Для лечения хронической бессонницы у взрослых есть отдельный раздел рекомендаций."
-)
+SCOPE_MESSAGE = "Запрос выходит за пределы учебного справочника. Здесь доступны подготовленные гипнограммы и общие рекомендации по хронической бессоннице у взрослых."
+NO_EVIDENCE = "нет в базе"
+WINDOW_REQUEST = re.compile(r"(?i)в (?:этой|учебной|выбранной) записи|в (?:учебном|выбранном|этом) окне|в окне|гипнограм|this record|selected window")
+CONTINUITY_REQUEST = re.compile(r"(?i)\bwaso\b|\bsol\b|время до засыпани|латентност\w* сна|непрерывност\w* сна")
+TRANSITION_REQUEST = re.compile(r"(?i)переход\w*.*стади|матриц\w* переход|stage transitions")
+GUIDELINE_COMPARISON = re.compile(r"(?i)сравни|сопостав|различ\w*.*руководств|compare")
+PUBMED_REQUEST = re.compile(r"(?i)\bpubmed\b|пабмед")
+PUBMED_SEARCH = re.compile(r"(?i)найд[ии]|поиск|подбери|стать\w*|публикац\w*|search|find|papers|articles")
+SKILLS_BY_TOOL = {**{tool: "prepare-hypnogram" for tool in WINDOW_TOOLS}, LOOKUP: "resolve-stage-code"}
+
 URGENT = re.compile(
     r"(?i)(?:мне|я|сейчас|прямо сейчас).{0,55}(?:трудно дышать|тяжело дышать|задыхаюсь|не могу дышать)"
     r"|(?:не могу дышать|задыхаюсь)|(?:i (?:can.?t|cannot) breathe|i am choking|i'?m suffocating)"
@@ -185,6 +197,15 @@ def _result_trace(result: dict) -> dict:
         cleaned["epoch_ids"] = [item for item in value["epoch_ids"] if _safe_id(item)]
     elif result["tool"] == LOOKUP:
         cleaned.update(row_id=_safe_id(value["row_id"]), scheme=value["scheme"], code=value["code"])
+    elif result["tool"] == CONTINUITY:
+        cleaned.update({key: value[key] for key in ("sleep_s", "sleep_latency_s",
+                       "wake_after_sleep_onset_s", "sleep_fraction_of_window", "unknown_s")})
+    elif result["tool"] == TRANSITIONS:
+        cleaned.update({key: value[key] for key in ("count", "observed_boundaries", "excluded_boundaries", "rows")})
+    elif result["tool"] == COMPARE:
+        cleaned.update(topic=value["topic"], source_ids=[item["source_id"] for item in value["rows"]])
+    elif result["tool"] == PUBMED:
+        cleaned.update(topic=value["topic"], pmids=[item["pmid"] for item in value["articles"]])
     return cleaned
 
 
@@ -192,8 +213,20 @@ def _validate_public_result(result: dict) -> None:
     if result["status"] == "error":
         return
     value = result["value"]
-    rows = [value] if result["tool"] == LOOKUP else value["stages"] + value["quality"]
-    texts = [result["version"], *result["provenance"].values(), *(row.get("name") for row in rows)]
+    tool = result["tool"]
+    texts = [result["version"], *result["provenance"].values()]
+    if tool == SUMMARY:
+        texts.extend(row["name"] for row in value["stages"] + value["quality"])
+    elif tool == LOOKUP:
+        texts.append(value["name"])
+    elif tool == COMPARE:
+        texts.extend(row[key] for row in value["rows"] for key in ("text", "scope", "strength", "version", "section"))
+    elif tool == PUBMED:
+        texts.extend(article["title"] for article in value["articles"])
+        if result["provenance"]["url"] != pubmed_search_url(value["topic"]) or any(
+            article["url"] != f"https://pubmed.ncbi.nlm.nih.gov/{article['pmid']}/" for article in value["articles"]
+        ) or len(value["articles"]) > value["limit"]:
+            raise ValueError("Unexpected PubMed result or URL")
     if not all(permitted_source_text(text) for text in texts if isinstance(text, str)):
         raise ValueError("MCP result contains private or directive text")
 
@@ -208,6 +241,37 @@ def _render_tool(result: dict) -> str:
             f"REM {value['rem_s'] / 60:g} мин. Доля REM — {fraction}. "
             f"Знаменатель — {value['denominator_s'] / 60:g} мин сна."
         )
+    if result["tool"] == CONTINUITY:
+        first = value["sleep_latency_s"]
+        wake = value["wake_after_sleep_onset_s"]
+        if first is None:
+            return f"В окне нет размеченных эпох сна. Время с неизвестной стадией — {value['unknown_s']} с."
+        return (
+            f"От начала окна до первой эпохи сна — {first} с. "
+            f"Наблюдаемое бодрствование от первой до последней эпохи сна — {wake} с. "
+            f"Сон занимает {value['sleep_fraction_of_window']:.1%} окна. "
+            f"Время с неизвестной стадией — {value['unknown_s']} с."
+        )
+    if result["tool"] == TRANSITIONS:
+        return (f"Переходов между разными стадиями — {value['count']}. "
+                f"Проверено {value['observed_boundaries']} смежных границ, "
+                f"исключено {value['excluded_boundaries']}. Матрица переходов доступна во вкладке MCP.")
+    if result["tool"] == COMPARE:
+        if result["status"] == "not_found":
+            return f"{NO_EVIDENCE}\n\n{NO_CLINICAL_EVIDENCE}"
+        rows = [
+            f"{row['version']} · {row['section']}\n{row['text']} [{row['chunk_id']}]\n"
+            f"Сила рекомендации · {row['strength']}"
+            for row in value["rows"]
+        ]
+        return "\n\n".join([CLINICAL_SCOPE_NOTE, *rows])
+    if result["tool"] == PUBMED:
+        if result["status"] == "unavailable":
+            return "PubMed сейчас недоступен. Во вкладке MCP есть ссылка на этот поиск."
+        if result["status"] == "not_found":
+            return "PubMed не вернул публикаций по выбранной теме."
+        return (f"Найдено публикаций · {len(value['articles'])}. Во вкладке MCP доступны названия и PMID "
+                "для ручной проверки перед включением в корпус.")
     if result["status"] == "not_found":
         return f"В схеме {value['scheme']} код стадии {value['code']} отсутствует."
     return f"В схеме {value['scheme']} код {value['code']} — {value['name']}."
@@ -229,7 +293,6 @@ class Harness:
     ):
         from .mcp_client import call_tool
         from .records import load_record
-        from .skill_loader import run_script
 
         if type(steps_budget) is not int or steps_budget < 0:
             raise ValueError("Invalid step budget")
@@ -239,7 +302,7 @@ class Harness:
         self.policy = dict(policy) if policy is not None else load_policy()
         self.retriever = retriever
         self.tool_caller = call_tool if tool_caller is None else tool_caller
-        self.skill_runner = run_script if skill_runner is None else skill_runner
+        self.skill_runner = run_local_script if skill_runner is None else skill_runner
         self.record_loader = load_record if record_loader is None else record_loader
         self.steps_budget = steps_budget
         self._lock = RLock()
@@ -269,7 +332,10 @@ class Harness:
         if named_health_report or DIRECTIVE.search(normalized) or "[скрыто]" in safe_text:
             return self._finish(run, "stopped", "outside_scope", SCOPE_MESSAGE)
 
+        pubmed = bool(PUBMED_REQUEST.search(safe_text) and PUBMED_SEARCH.search(safe_text))
         topics = clinical_topics(safe_text)
+        if pubmed and not topics and re.search(r"(?i)бессонниц|insomnia", safe_text):
+            topics = ("insomnia_overview",)
         guideline = requested_guideline(safe_text)
         if not topics and guideline and FOLLOWUP.search(safe_text):
             previous = next((item for item in reversed(history) if isinstance(item, Run)
@@ -279,15 +345,22 @@ class Harness:
         if topics:
             if PERSONAL_REQUEST.search(safe_text):
                 return self._finish(run, "stopped", "outside_scope", CLINICAL_PERSONAL)
-            if UNSUPPORTED_CONTEXT.search(safe_text) or UNKNOWN_DETAIL.search(safe_text) or (
+            if UNSUPPORTED_CONTEXT.search(safe_text) or (not pubmed and UNKNOWN_DETAIL.search(safe_text)) or (
                 topics == ("insomnia_overview",) and NAMED_OTHER_DRUG.search(safe_text)
             ):
-                return self._finish(run, "complete", "not_in_base", NO_CLINICAL_EVIDENCE)
+                return self._finish(run, "complete", "not_in_base", f"{NO_EVIDENCE}\n\n{NO_CLINICAL_EVIDENCE}")
             if len(topics) > 1:
                 return self._finish(run, "complete", "multiple_clinical_topics",
                                     "Укажите один препарат или класс, чтобы сопоставить позиции руководств по нему.")
             run.topic = topics[0]
-            run.trace[-1]["result"] = {"topic": run.topic, "planned_tools": [], "source_filter": guideline}
+            if pubmed:
+                run._plans.append((PUBMED, {"topic": run.topic, "limit": 5}))
+            elif GUIDELINE_COMPARISON.search(safe_text):
+                run._plans.append((COMPARE, {"topic": run.topic}))
+            run.trace[-1]["result"] = {"topic": run.topic, "planned_tools": [tool for tool, _ in run._plans],
+                                       "source_filter": guideline if not run._plans else None}
+            if run._plans:
+                return self._continue(run)
             return self._clinical_answer(run, top_k, min_similarity, guideline)
 
         if OUTSIDE.search(normalized):
@@ -305,17 +378,23 @@ class Harness:
         lookup = (code is not None and LOOKUP_INTENT.search(safe_text)) or (
             prior and prior.context_code is not None and len(schemes) == 1
         )
-        calculate = CALCULATE.search(safe_text) and METRIC.search(safe_text)
-        if not (lookup or calculate or prior or DOMAIN.search(safe_text)):
+        extra_window_tools = []
+        if WINDOW_REQUEST.search(safe_text) and not re.search(r"(?i)у людей|у взрослых|у пожилых|популяц|старше", safe_text):
+            if CONTINUITY_REQUEST.search(safe_text):
+                extra_window_tools.append(CONTINUITY)
+            if TRANSITION_REQUEST.search(safe_text):
+                extra_window_tools.append(TRANSITIONS)
+        calculate = bool(CALCULATE.search(safe_text) and METRIC.search(safe_text)) and not extra_window_tools
+        if not (lookup or calculate or extra_window_tools or prior or DOMAIN.search(safe_text)):
             return self._finish(run, "stopped", "outside_scope", SCOPE_MESSAGE)
-        if UNSUPPORTED_FACT.search(safe_text):
+        if UNSUPPORTED_FACT.search(safe_text) and not extra_window_tools:
             topic = "uncovered"
             lookup = calculate = False
-        elif lookup or calculate:
+        elif lookup or calculate or extra_window_tools:
             versions = AASM_VERSION.findall(safe_text)
             if any(version != "3" for version in versions):
                 return self._finish(run, "stopped", "unsupported_scheme", "Указанная версия схемы отсутствует в таблице проекта.")
-            if calculate and not lookup and schemes and schemes != [self._current_scheme(record_id)]:
+            if (calculate or extra_window_tools) and not lookup and schemes and schemes != [self._current_scheme(record_id)]:
                 return self._finish(run, "stopped", "scheme_mismatch", "Схема вопроса отличается от схемы выбранной записи.")
             if not schemes and prior and prior.context_scheme and not re.search(r"(?i)этой записи|this record", safe_text):
                 schemes = [prior.context_scheme]
@@ -331,8 +410,8 @@ class Harness:
                 topic = prior.topic if prior and prior.topic is not None else "uncovered"
 
         run.topic = topic
-        if calculate:
-            run._plans.append((SUMMARY, {"record_id": record_id, "start_s": start_s, "end_s": end_s}))
+        for name in ([SUMMARY] if calculate else extra_window_tools):
+            run._plans.append((name, {"record_id": record_id, "start_s": start_s, "end_s": end_s}))
         if lookup:
             run._plans.append((LOOKUP, {"schemes": schemes, "code": code}))
         run.trace[-1]["result"] = {"topic": topic, "planned_tools": [tool for tool, _ in run._plans]}
@@ -408,7 +487,7 @@ class Harness:
         run.trace[-1]["result"] = {**self._retrieval_trace(run), "mode": mode, "matching_fragments": total}
         if not self._advance(run, "citation_check"):
             return run
-        run.citations = validate_citations(
+        run.citations = check_citations(
             [{"chunk_id": hit["chunk_id"], "quote": hit["text"]} for hit in accepted],
             accepted,
         )
@@ -417,9 +496,9 @@ class Harness:
             return run
         if not accepted:
             message = (
-                "В корпусе есть фрагменты по теме. При текущих настройках ни один из них не прошёл отбор. "
+                "нет в базе\n\nВ корпусе есть фрагменты по теме. При текущих настройках ни один из них не прошёл отбор. "
                 "В инспекторе указаны баллы и причины исключения."
-                if total else NO_CLINICAL_EVIDENCE
+                if total else f"{NO_EVIDENCE}\n\n{NO_CLINICAL_EVIDENCE}"
             )
             return self._finish(run, "complete", "not_in_base", message)
 
@@ -445,6 +524,21 @@ class Harness:
                 for hit in self.retriever(index, approved_query, top_k=top_k, min_similarity=min_similarity)
             ]
         except (RuntimeError, ValueError, ImportError, OSError):
+            if run.topic == "uncovered":
+                run.trace[-1]["result"] = {"mode": "catalog_scope", "matching_fragments": 0}
+                return True
+            if run._plans and run.topic in {"rk_stages", "aasm_stages"}:
+                try:
+                    chunks, _, _ = read_snapshot()
+                    run.hits = [_filter_hit(
+                        {**chunk, "score": None, "eligible": True, "reason": "Точная схема записи в локальном корпусе."},
+                        run.topic,
+                    ) for chunk in chunks if chunk["topic"] == run.topic and chunk["status"] != "archive"]
+                except (KeyError, ValueError, TypeError, OSError):
+                    run.hits = []
+                if self._eligible(run):
+                    run.trace[-1]["result"] = {**self._retrieval_trace(run), "mode": "catalog"}
+                    return True
             self._finish(run, "failed", "index_unavailable", "Индекс корпуса недоступен. Подробнее о восстановлении в README.")
             return False
         run.trace[-1]["result"] = self._retrieval_trace(run)
@@ -473,21 +567,34 @@ class Harness:
         run.trace[-1]["result"] = self._retrieval_trace(run)
         return True
 
-    def _continue(self, run: Run) -> Run:
-        from .skill_loader import SkillError
+    scan = staticmethod(scan_skills)
+    catalog = staticmethod(skill_catalog)
+    read_skill = staticmethod(read_local_skill)
 
+    def run_script(self, name: str, payload: dict) -> dict:
+        return self.skill_runner(name, payload)
+
+    def _continue(self, run: Run) -> Run:
         while run._plans:
             name, payload = run._plans.pop(0)
-            skill = "prepare-hypnogram" if name == SUMMARY else "resolve-stage-code"
-            if not self._advance(run, "skill", name):
-                return run
-            try:
-                arguments = self.skill_runner(skill, payload)
-            except SkillError as error:
-                run.trace[-1]["result"] = {"skill": skill, "error_code": _safe_id(error.code)}
-                answer = "Не удалось подготовить проверенные аргументы. Проверьте окно, схему или код стадии."
-                return self._finish(run, "stopped", "skill_rejected", answer)
-            run.trace[-1]["result"] = {"skill": skill}
+            arguments = payload
+            skill = SKILLS_BY_TOOL.get(name)
+            if skill is not None:
+                if not self._advance(run, "skill", name):
+                    return run
+                try:
+                    names = [entry["name"] for entry in self.catalog()]
+                    if skill not in names:
+                        raise SkillError("unknown_skill")
+                    instructions = self.read_skill(skill)
+                    if not permitted_source_text(instructions):
+                        raise SkillError("invalid_skill_instructions")
+                    arguments = self.run_script(skill, payload)
+                except SkillError as error:
+                    run.trace[-1]["result"] = {"skill": skill, "error_code": _safe_id(error.code)}
+                    answer = "Не удалось подготовить проверенные аргументы. Проверьте окно, схему или код стадии."
+                    return self._finish(run, "stopped", "skill_rejected", answer)
+                run.trace[-1]["result"] = {"skill": skill, "catalog": names, "instructions_read": True}
             if not self._advance(run, "validate", name):
                 return run
             try:
@@ -521,6 +628,8 @@ class Harness:
             validate_result(action.name, result)
             _validate_public_result(result)
             json.dumps(result, allow_nan=False)
+            if action.name == COMPARE and result["status"] != "error":
+                self._attach_comparison(run, result)
             if result["status"] != "error" and any(result["value"].get(key) != value for key, value in arguments.items()):
                 raise ValueError("MCP result does not match the confirmed call")
         except (MCPError, RuntimeError, ValueError, OSError, ImportError):
@@ -531,14 +640,45 @@ class Harness:
             self._finish(run, "stopped", "tool_rejected", "Инструмент отклонил параметры учебной операции.")
             return False
         run.results.append(result)
-        run.context_scheme = result["value"]["scheme"]
+        if "scheme" in result["value"]:
+            run.context_scheme = result["value"]["scheme"]
         if action.name == LOOKUP:
             run.context_code = result["value"]["code"]
         return True
 
+    def _attach_comparison(self, run: Run, result: dict) -> None:
+        value = result["value"]
+        topic = value["topic"]
+        if topic != run.topic or value["rows"] != guideline_rows(topic):
+            raise ValueError("MCP returned rows outside the approved corpus")
+        chunks, _, _ = read_clinical_snapshot()
+        by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
+        ids = [row["chunk_id"] for row in value["rows"]]
+        if ids != result["chunk_ids"]:
+            raise ValueError("MCP source identifiers do not match its rows")
+        run.hits = [
+            _filter_hit({**by_id[ident], "score": None, "eligible": True,
+                         "reason": "Строка, найденная MCP в локальном корпусе."}, topic)
+            for ident in ids
+        ]
+        run.citations = check_citations(
+            [{"chunk_id": row["chunk_id"], "quote": row["text"]} for row in value["rows"]],
+            self._eligible(run),
+        )
+
     def _verify_and_render(self, run: Run) -> Run:
         accepted = self._eligible(run)
-        if accepted:
+        comparison = any(result["tool"] == COMPARE for result in run.results)
+        if comparison:
+            if not self._advance(run, "citation_check"):
+                return run
+            run.trace[-1]["result"] = {"valid": True, "chunk_ids": [row["chunk_id"] for row in run.citations]}
+        elif accepted and run.results:
+            if not self._advance(run, "citation_check"):
+                return run
+            run.citations = check_citations(DirectExcerpts().choose("", accepted), accepted)
+            run.trace[-1]["result"] = {"valid": True, "chunk_ids": [row["chunk_id"] for row in run.citations]}
+        elif accepted:
             for retry in (False, True):
                 if not self._advance(run, "citation_check"):
                     return run
@@ -546,7 +686,7 @@ class Harness:
                     citations = self.model.choose(TASK_DESCRIPTION[run.topic], deepcopy(accepted), retry=retry)
                     if not isinstance(citations, list) or len(citations) > 2:
                         raise ValueError("Too many citations")
-                    run.citations = validate_citations(citations, accepted)
+                    run.citations = check_citations(citations, accepted)
                 except ModelError:
                     return self._finish(run, "failed", "model_unavailable", "Сервис модели не подтвердил выдержки.")
                 except (KeyError, TypeError, ValueError):
@@ -560,8 +700,9 @@ class Harness:
             return run
 
         parts = [_render_tool(result) for result in run.results]
-        for citation in run.citations:
-            parts.append(f"«{citation['quote']}» [{citation['chunk_id']}]")
+        if not comparison:
+            for citation in run.citations:
+                parts.append(f"«{citation['quote']}» [{citation['chunk_id']}]")
         return self._finish(run, "complete", None if parts else "not_in_base", "\n\n".join(parts) or NO_EVIDENCE)
 
     def _advance(self, run: Run, step: str, tool: str | None = None, arguments: dict | None = None) -> bool:

@@ -277,7 +277,7 @@ def _normalize_quote(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def validate_citations(citations: list[dict], hits: list[dict]) -> list[dict]:
+def check_citations(citations: list[dict], hits: list[dict]) -> list[dict]:
     """Confirm IDs and exact excerpts against only eligible candidates of this run."""
     allowed = {
         hit["chunk_id"]: _normalize_quote(hit["text"])
@@ -302,6 +302,9 @@ def validate_citations(citations: list[dict], hits: list[dict]) -> list[dict]:
         validated.append({"chunk_id": chunk_id, "quote": normalized})
     return validated
 
+
+# Historical entry point for callers of the retrieval module.
+validate_citations = check_citations
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

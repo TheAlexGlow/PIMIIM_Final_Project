@@ -12,6 +12,7 @@ from sleep_audit.model import ModelError, model_from_settings
 from sleep_audit.privacy import MAX_INPUT
 from sleep_audit.rag import build_index
 from sleep_audit.records import RECORD_IDS, load_record
+from sleep_audit.tool_contract import COMPARE, CONTINUITY, LOOKUP, PUBMED, SUMMARY, TRANSITIONS
 from sleep_audit.ui import (
     Message, SCENARIOS, STATUS_LABELS, bounds, clock, public_question_caption, stage_graph,
 )
@@ -20,7 +21,7 @@ from sleep_audit.ui import (
 MODEL_SETTINGS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL")
 CITED_HOSTS = {
     "physionet.org", "aasm.org", "isr.aasm.org", "www.healthquality.va.gov",
-    "onlinelibrary.wiley.com",
+    "onlinelibrary.wiley.com", "pubmed.ncbi.nlm.nih.gov",
 }
 STEP_LABELS = {
     "intake": "Определение темы",
@@ -110,7 +111,7 @@ def result_summary(run):
     if run is None:
         return None
     for result in run.results:
-        if result["tool"] == "calculate_hypnogram_summary" and result["status"] == "ok":
+        if result["tool"] == SUMMARY and result["status"] == "ok":
             return result["value"]
     return None
 
@@ -218,7 +219,7 @@ def show_tools(run, selection: Selection) -> None:
             st.caption(f"Статус · {result['status']}    Версия · {result['version']}")
             if result["chunk_ids"]:
                 st.caption("Основания · " + " ".join(f"[{item}]" for item in result["chunk_ids"]))
-            if tool == "calculate_hypnogram_summary" and result["status"] == "ok":
+            if tool == SUMMARY and result["status"] == "ok":
                 st.markdown("**Показатели окна**")
                 st.text(
                     f"Длительность окна · {clock(value['window_s'])}\n"
@@ -243,13 +244,47 @@ def show_tools(run, selection: Selection) -> None:
                     if value["record_id"] != selection.record["record_id"] or summary_window != selection.window:
                         plot_record(load_record(value["record_id"]), summary_window,
                                     tuple(value["epoch_ids"]), f"report-hypnogram-{run.run_id}")
-            elif tool == "lookup_stage_code" and "scheme" in value:
+            elif tool == LOOKUP and "scheme" in value:
                 st.text(
                     f"Схема · {value['scheme']}\nКод · {value['code']}\n"
                     f"Название · {value['name'] or 'код отсутствует в таблице'}"
                 )
                 if value["row_id"]:
                     st.text(f"Строка · {value['row_id']}")
+            elif tool == CONTINUITY and result["status"] == "ok":
+                first, wake = value["sleep_latency_s"], value["wake_after_sleep_onset_s"]
+                st.caption("Начало отсчёта — левая граница окна. Бодрствование внутри сна считают до конца последней эпохи сна.")
+                st.dataframe([{
+                    "До первой эпохи сна, с": first,
+                    "Бодрствование внутри сна, с": wake,
+                    "Время сна, с": value["sleep_s"],
+                    "Доля сна в окне": percent(value["sleep_fraction_of_window"]),
+                    "Неизвестная стадия или пробел, с": value["unknown_s"],
+                }], hide_index=True)
+            elif tool == TRANSITIONS and result["status"] == "ok":
+                st.caption(f"Смены стадии · {value['count']} · подходящие границы · {value['observed_boundaries']} · "
+                           f"исключённые границы · {value['excluded_boundaries']}")
+                codes = sorted({row[key] for row in value["rows"] for key in ("from_code", "to_code")})
+                if codes:
+                    counts = {(row["from_code"], row["to_code"]): row["count"] for row in value["rows"]}
+                    st.dataframe([
+                        {"Из стадии": before, **{after: counts.get((before, after), 0) for after in codes}}
+                        for before in codes
+                    ], hide_index=True)
+                else:
+                    st.caption("В выбранном окне нет переходов между разными размеченными стадиями.")
+            elif tool == COMPARE and value.get("rows"):
+                st.dataframe([{"Фрагмент": row["chunk_id"], "Руководство": row["version"],
+                               "Область": row["scope"], "Раздел": row["section"],
+                               "Рекомендация": row["text"], "Сила": row["strength"]}
+                              for row in value["rows"]], hide_index=True)
+            elif tool == PUBMED:
+                st.caption("Библиографические записи для ручной проверки перед включением в корпус.")
+                if result["provenance"]["url"]:
+                    source_link("Открыть этот поиск в PubMed", result["provenance"]["url"])
+                for article in value.get("articles", []):
+                    st.text(f"{article['year'] or 'Год не указан'} · {article['title']}")
+                    source_link(f"PubMed · PMID {article['pmid']}", article["url"])
             with st.expander("Структурированный результат"):
                 st.json(result)
 
@@ -283,7 +318,7 @@ def inspector(entries: list[Message], selection: Selection):
     entry = by_id[key]
     run = entry.run
     status = STATUS_LABELS.get(run.status, run.status)
-    st.caption(f"{status} · шаг {run.step}")
+    st.caption(f"{status} · {STEP_LABELS.get(run.step, run.step)}")
     if run.stop_reason:
         st.text(f"Причина · {run.stop_reason}")
     evidence, tools, trace = st.tabs(("Источники", "MCP", "Трасса"))

@@ -1,4 +1,8 @@
 {
   "calculate_hypnogram_summary": "allow",
-  "lookup_stage_code": "ask"
+  "lookup_stage_code": "ask",
+  "calculate_sleep_continuity": "allow",
+  "count_stage_transitions": "allow",
+  "compare_insomnia_guidelines": "allow",
+  "search_pubmed_evidence": "ask"
 }
