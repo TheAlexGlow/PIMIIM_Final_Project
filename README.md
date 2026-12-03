@@ -32,10 +32,12 @@ python -m venv .venv
 | Repository | `TheAlexGlow/PIMIIM_Final_Project` |
 | Branch | `main` |
 | Main file path | `app.py` |
-| Python | `3.11` в Advanced settings |
+| Python | `3.11` для нового деплоя или `3.14` для существующего окружения |
 | Необязательные секреты | `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` |
 
 После публикации коммита создайте приложение по [инструкции Streamlit](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy).
+
+Для уже развёрнутого приложения с Python 3.14 опубликуйте обновлённый `requirements.txt`. Streamlit переустановит зависимости, а установщик выберет пакеты NumPy и ONNX Runtime для активной версии Python. [Обновление приложения в Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/edit-your-app)
 
 ## Как работает приложение
 
