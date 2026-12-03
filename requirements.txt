@@ -1,6 +1,7 @@
 streamlit==1.51.0; python_version < "3.14"
 streamlit==1.52.2; python_version >= "3.14"
 mcp==1.22.0
+anyio==4.16.0
 jsonschema==4.26.0
 PyYAML==6.0.4
 numpy==1.26.4; python_version < "3.13"
