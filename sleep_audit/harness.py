@@ -140,6 +140,7 @@ class Run:
     context_scheme: str | None = None
     context_code: str | None = None
     _plans: list[tuple[str, dict]] = field(default_factory=list, repr=False)
+    _uploaded_record: dict | None = field(default=None, repr=False)
 
     def trace_jsonl(self) -> str:
         return "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in self.trace)
@@ -318,8 +319,11 @@ class Harness:
         top_k: int = 4,
         min_similarity: float = .65,
         history: Sequence[Run] = (),
+        uploaded_record: dict | None = None,
     ) -> Run:
-        run = Run(budget_remaining=self.steps_budget)
+        if uploaded_record is not None and uploaded_record["record_id"] != record_id:
+            raise ValueError("Selected record does not match the upload")
+        run = Run(budget_remaining=self.steps_budget, _uploaded_record=uploaded_record)
         if not self._advance(run, "intake"):
             return run
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_INPUT:
@@ -394,12 +398,12 @@ class Harness:
             versions = AASM_VERSION.findall(safe_text)
             if any(version != "3" for version in versions):
                 return self._finish(run, "stopped", "unsupported_scheme", "Указанная версия схемы отсутствует в таблице проекта.")
-            if (calculate or extra_window_tools) and not lookup and schemes and schemes != [self._current_scheme(record_id)]:
+            if (calculate or extra_window_tools) and not lookup and schemes and schemes != [self._current_scheme(record_id, uploaded_record)]:
                 return self._finish(run, "stopped", "scheme_mismatch", "Схема вопроса отличается от схемы выбранной записи.")
             if not schemes and prior and prior.context_scheme and not re.search(r"(?i)этой записи|this record", safe_text):
                 schemes = [prior.context_scheme]
             if not schemes:
-                inferred = self._current_scheme(record_id)
+                inferred = self._current_scheme(record_id, uploaded_record)
                 schemes = [inferred] if inferred else []
             topic = "aasm_stages" if schemes == ["aasm_v3"] else "rk_stages"
             if lookup and not code and prior:
@@ -571,7 +575,9 @@ class Harness:
     catalog = staticmethod(skill_catalog)
     read_skill = staticmethod(read_local_skill)
 
-    def run_script(self, name: str, payload: dict) -> dict:
+    def run_script(self, name: str, payload: dict, *, uploaded_record: dict | None = None) -> dict:
+        if name == "prepare-hypnogram" and uploaded_record is not None:
+            return self.skill_runner(name, payload, uploaded_record=uploaded_record)
         return self.skill_runner(name, payload)
 
     def _continue(self, run: Run) -> Run:
@@ -589,7 +595,7 @@ class Harness:
                     instructions = self.read_skill(skill)
                     if not permitted_source_text(instructions):
                         raise SkillError("invalid_skill_instructions")
-                    arguments = self.run_script(skill, payload)
+                    arguments = self.run_script(skill, payload, uploaded_record=run._uploaded_record)
                 except SkillError as error:
                     run.trace[-1]["result"] = {"skill": skill, "error_code": _safe_id(error.code)}
                     answer = "Не удалось подготовить проверенные аргументы. Проверьте окно, схему или код стадии."
@@ -624,7 +630,10 @@ class Harness:
         if not self._advance(run, "mcp", action.name, arguments):
             return False
         try:
-            result = self.tool_caller(action.name, arguments)
+            if action.name in WINDOW_TOOLS and run._uploaded_record is not None:
+                result = self.tool_caller(action.name, arguments, uploaded_record=run._uploaded_record)
+            else:
+                result = self.tool_caller(action.name, arguments)
             validate_result(action.name, result)
             _validate_public_result(result)
             json.dumps(result, allow_nan=False)
@@ -747,9 +756,10 @@ class Harness:
             "eligible_ids": [hit["chunk_id"] for hit in Harness._eligible(run) if _safe_id(hit["chunk_id"])],
         }
 
-    def _current_scheme(self, record_id: str) -> str | None:
+    def _current_scheme(self, record_id: str, uploaded_record: dict | None) -> str | None:
         try:
-            scheme = self.record_loader(record_id)["scheme"]
+            record = uploaded_record if uploaded_record is not None else self.record_loader(record_id)
+            scheme = record["scheme"]
         except (KeyError, ValueError, OSError):
             return None
         return scheme if scheme in SCHEMES else None

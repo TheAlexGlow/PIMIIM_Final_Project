@@ -14,6 +14,7 @@ import yaml
 
 from .records import CODE_PATTERN
 from .tool_contract import MAX_SECONDS
+from .uploads import record_snapshot_environment
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -136,7 +137,7 @@ def _validate_input(name: str, payload: object) -> dict:
     return payload
 
 
-def run_script(name: str, payload: object) -> dict:
+def run_script(name: str, payload: object, *, uploaded_record: dict | None = None) -> dict:
     """Level 3 execution through an isolated Python subprocess."""
     if type(name) is not str or name not in SCRIPTS:
         raise SkillError("unknown_skill")
@@ -146,15 +147,16 @@ def run_script(name: str, payload: object) -> dict:
     environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TMP", "TEMP")
                    if key in os.environ}
     try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", str(script)],
-            input=json.dumps(arguments, ensure_ascii=True).encode("ascii"),
-            capture_output=True,
-            cwd=PROJECT,
-            env=environment,
-            check=False,
-            timeout=5,
-        )
+        with record_snapshot_environment(uploaded_record) as snapshot:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(script)],
+                input=json.dumps(arguments, ensure_ascii=True).encode("ascii"),
+                capture_output=True,
+                cwd=PROJECT,
+                env=environment | snapshot,
+                check=False,
+                timeout=5,
+            )
     except subprocess.TimeoutExpired as exc:
         raise SkillError("skill_timeout") from exc
     except OSError as exc:

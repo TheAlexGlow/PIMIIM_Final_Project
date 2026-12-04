@@ -1,6 +1,7 @@
 """Streamlit entry point for the hypnogram audit demonstration."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import streamlit as st
@@ -11,13 +12,15 @@ from sleep_audit.harness import Harness
 from sleep_audit.model import ModelError, model_from_settings
 from sleep_audit.privacy import MAX_INPUT
 from sleep_audit.rag import build_index
-from sleep_audit.records import RECORD_IDS, load_record
+from sleep_audit.records import RECORD_IDS, RecordError, load_record
 from sleep_audit.tool_contract import COMPARE, CONTINUITY, LOOKUP, PUBMED, SUMMARY, TRANSITIONS
 from sleep_audit.ui import (
     Message, SCENARIOS, STATUS_LABELS, bounds, clock, public_question_caption, stage_graph,
 )
+from sleep_audit.uploads import FILE_FORMATS, MAX_UPLOAD_BYTES, MAX_UPLOAD_EPOCHS, parse_uploaded_record
 
 
+UPLOAD_SCHEMES = {"aasm_v3": "AASM v3", "sleep_edf_rk": "Sleep-EDF / R&K"}
 MODEL_SETTINGS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL")
 CITED_HOSTS = {
     "physionet.org", "aasm.org", "isr.aasm.org", "www.healthquality.va.gov",
@@ -78,14 +81,73 @@ def source_link(label: str, url: str) -> None:
         st.link_button(label, url)
 
 
+def upload_hypnogram(waiting: bool) -> dict | None:
+    with st.expander("Загрузить гипнограмму из файла"):
+        st.write("**CSV и JSON в UTF-8.** Одна строка или один объект на эпоху.")
+        st.caption(
+            f"До {MAX_UPLOAD_BYTES // (1024 * 1024)} МБ и {MAX_UPLOAD_EPOCHS} эпох. "
+            "Начало и длительность указываются целыми секундами. Эпохи должны укладываться в 24 часа, идти без пропусков "
+            "и пересечений. Загружайте только обезличенную разметку стадий сна."
+        )
+        scheme = st.selectbox(
+            "Схема разметки файла", tuple(UPLOAD_SCHEMES), format_func=UPLOAD_SCHEMES.__getitem__,
+            key="audit_upload_scheme", disabled=waiting,
+        )
+        columns = st.columns(2)
+        code = "N2" if scheme == "aasm_v3" else "2"
+        columns[0].caption("CSV · разделитель запятая или точка с запятой")
+        columns[0].code(f"start_s,duration_s,code\n0,30,W\n30,30,{code}\n60,30,R", language="text")
+        columns[1].caption("JSON · объект с массивом epochs")
+        columns[1].code(
+            '{"epochs": [\n  {"start_s": 0, "duration_s": 30, "code": "W"},\n'
+            f'  {{"start_s": 30, "duration_s": 30, "code": "{code}"}},\n'
+            '  {"start_s": 60, "duration_s": 30, "code": "R"}\n]}',
+            language="json",
+        )
+        allowed_codes = "W, N1, N2, N3, R" if scheme == "aasm_v3" else "W, 1, 2, 3, 4, R, M, ?"
+        st.caption(f"Коды выбранной схемы · {allowed_codes}")
+        file = st.file_uploader(
+            "Файл гипнограммы", type=[extension[1:] for extension in FILE_FORMATS],
+            key="audit_hypnogram_file", disabled=waiting,
+        )
+        if file is None:
+            st.session_state.pop("audit_upload", None)
+            return None
+
+        key = (file.file_id, scheme)
+        previous = st.session_state.get("audit_upload")
+        if previous is None or previous[0] != key:
+            try:
+                if file.size > MAX_UPLOAD_BYTES:
+                    raise RecordError("invalid_epoch", "Выберите файл размером до 1 МБ.")
+                record = parse_uploaded_record(file.getvalue(), Path(file.name).suffix.lower(), scheme)
+                error = None
+            except RecordError as exc:
+                record, error = None, str(exc)
+            st.session_state["audit_upload"] = (key, record, error)
+        _, record, error = st.session_state["audit_upload"]
+        if error:
+            st.error(error)
+        else:
+            st.success(f"Гипнограмма загружена · {len(record['epochs'])} эпох")
+        return record
+
+
 def controls(waiting: bool) -> Selection:
+    uploaded_record = upload_hypnogram(waiting)
     with st.container(border=True):
         record_controls, search_controls = st.columns((2.3, 1))
         with record_controls:
             records = {record_id: load_record(record_id) for record_id in RECORD_IDS}
+            selector = "audit_record_id"
+            if uploaded_record is not None:
+                upload_id = uploaded_record["record_id"]
+                records = {upload_id: uploaded_record, **records}
+                # A changed file gets its own selector and becomes the default record.
+                selector = f"audit_record_id_{upload_id}"
             record_id = st.selectbox(
-                "Учебная запись", RECORD_IDS, format_func=lambda key: records[key]["title"],
-                key="audit_record_id", disabled=waiting,
+                "Запись для аудита", tuple(records), format_func=lambda key: records[key]["title"],
+                key=selector, disabled=waiting,
             )
             record = records[record_id]
             edges = bounds(record)
@@ -242,8 +304,8 @@ def show_tools(run, selection: Selection) -> None:
                     st.text(" ".join(value["epoch_ids"]))
                     summary_window = (value["start_s"], value["end_s"])
                     if value["record_id"] != selection.record["record_id"] or summary_window != selection.window:
-                        plot_record(load_record(value["record_id"]), summary_window,
-                                    tuple(value["epoch_ids"]), f"report-hypnogram-{run.run_id}")
+                        record = getattr(run, "_uploaded_record", None) or load_record(value["record_id"])
+                        plot_record(record, summary_window, tuple(value["epoch_ids"]), f"report-hypnogram-{run.run_id}")
             elif tool == LOOKUP and "scheme" in value:
                 st.text(
                     f"Схема · {value['scheme']}\nКод · {value['code']}\n"
@@ -409,11 +471,15 @@ def main() -> None:
         question = st.session_state.pop("audit_queued_message", None)
         if question and not waiting:
             with st.spinner("Проверка запроса и поиск по корпусу…"):
+                options = {}
+                if selection.record["record_id"] not in RECORD_IDS:
+                    options["uploaded_record"] = selection.record
                 run = harness.start(
                     question, record_id=selection.record["record_id"],
                     start_s=selection.window[0], end_s=selection.window[1],
                     top_k=selection.top_k, min_similarity=selection.minimum,
                     history=[item.run for item in entries if item.run.status == "complete"],
+                    **options,
                 )
             caption = public_question_caption(question, run.topic)
             entries.append(Message(caption, run, selection.top_k, selection.minimum))

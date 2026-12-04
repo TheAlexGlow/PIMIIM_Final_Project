@@ -1,6 +1,7 @@
 """Read approved records and compute deterministic summaries in seconds."""
 
 import json
+import os
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -35,7 +36,12 @@ def _read_object(path, code, message):
 
 def load_record(record_id: str) -> dict:
     if record_id not in RECORD_IDS:
-        raise RecordError("unknown_record", "Выберите утверждённую учебную запись.")
+        from .uploads import SNAPSHOT_ENV, UPLOAD_ID, load_record_snapshot
+
+        snapshot = os.environ.get(SNAPSHOT_ENV)
+        if snapshot and isinstance(record_id, str) and UPLOAD_ID.fullmatch(record_id):
+            return load_record_snapshot(record_id, snapshot)
+        raise RecordError("unknown_record", "Выберите учебную или загруженную запись.")
     message = "Не удалось прочитать утверждённую учебную запись."
     record = _read_object(DATA_DIR / "records" / f"{record_id}.json", "record_unreadable", message)
     if (
@@ -213,7 +219,7 @@ def calculate_hypnogram_summary(record_id: str, start_s: int, end_s: int) -> dic
     except RecordError as exc:
         return _error(SUMMARY, SUMMARY_VERSION, exc)
     chunk_ids = [definitions["citation"]]
-    if record["scheme"] == "sleep_edf_rk":
+    if record_id in RECORD_IDS and record["scheme"] == "sleep_edf_rk":
         chunk_ids.append("physionet-files")
     return _envelope(SUMMARY, "ok", value, SUMMARY_VERSION, record["provenance"], chunk_ids)
 

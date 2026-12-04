@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .tool_contract import CORE_TOOLS, RESULT_SCHEMAS, TOOL_SCHEMAS, validate_arguments, validate_result
+from .uploads import record_snapshot_environment
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -19,33 +20,34 @@ class MCPError(RuntimeError):
         self.code = code
 
 
-def call_tool(name: str, arguments: dict) -> dict:
+def call_tool(name: str, arguments: dict, *, uploaded_record: dict | None = None) -> dict:
     validate_arguments(name, arguments)
-    return asyncio.run(call_tool_async(name, arguments))
+    return asyncio.run(call_tool_async(name, arguments, uploaded_record=uploaded_record))
 
 
-async def call_tool_async(name: str, arguments: dict) -> dict:
+async def call_tool_async(name: str, arguments: dict, *, uploaded_record: dict | None = None) -> dict:
     import anyio
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     validate_arguments(name, arguments)
     core = name in CORE_TOOLS
-    server = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "sleep_audit.mcp_server", *(["--core"] if core else [])],
-        cwd=PROJECT_DIR,
-        env={"PYTHONUTF8": "1", "PYTHONPATH": os.environ.get("PYTHONPATH", "")},
-    )
     try:
-        # The SDK closes stdin and waits for or terminates the child on exit.
-        with anyio.fail_after(TIMEOUT_S), open(os.devnull, "w", encoding="utf-8") as stderr:
-            async with stdio_client(server, errlog=stderr) as (read, write):
-                async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=TIMEOUT_S)) as session:
-                    await session.initialize()
-                    catalog = await session.list_tools()
-                    _check_catalog(catalog, CORE_TOOLS if core else TOOL_SCHEMAS)
-                    result = await session.call_tool(name, arguments=arguments)
+        with record_snapshot_environment(uploaded_record) as environment:
+            server = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "sleep_audit.mcp_server", *(["--core"] if core else [])],
+                cwd=PROJECT_DIR,
+                env={"PYTHONUTF8": "1", "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **environment},
+            )
+            # The SDK closes stdin and waits for or terminates the child on exit.
+            with anyio.fail_after(TIMEOUT_S), open(os.devnull, "w", encoding="utf-8") as stderr:
+                async with stdio_client(server, errlog=stderr) as (read, write):
+                    async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=TIMEOUT_S)) as session:
+                        await session.initialize()
+                        catalog = await session.list_tools()
+                        _check_catalog(catalog, CORE_TOOLS if core else TOOL_SCHEMAS)
+                        result = await session.call_tool(name, arguments=arguments)
         if result.isError or result.structuredContent is None:
             raise MCPError("server_error", "Сервер MCP отклонил вызов.")
         try:
